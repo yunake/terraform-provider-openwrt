@@ -15,7 +15,7 @@ import (
 
 // Client is what the provider hands to resources as ProviderData.
 type Client struct {
-	Ubus *ubus.Client
+	Ubus uci.Caller // *ubus.Client (JSON-RPC over http) or *ubus.SSHClient
 	UCI  *uci.Manager
 
 	pkgOnce sync.Once
@@ -23,7 +23,7 @@ type Client struct {
 	pkgErr  error
 }
 
-func New(c *ubus.Client, m *uci.Manager) *Client { return &Client{Ubus: c, UCI: m} }
+func New(c uci.Caller, m *uci.Manager) *Client { return &Client{Ubus: c, UCI: m} }
 
 // Call is a shorthand for Ubus.Call.
 func (c *Client) Call(ctx context.Context, object, method string, args, out any) error {

@@ -7,7 +7,9 @@ description: |-
 # OpenWrt Provider
 
 Manages OpenWrt routers through the ubus JSON-RPC API that uhttpd serves at
-`/ubus` (the same API LuCI uses). No agent, no SSH.
+`/ubus` (the same API LuCI uses), or over SSH (`ssh_host`): the provider then
+runs the `ubus` CLI on the router with your SSH key, so the router needs
+neither a web server nor an rpcd password. No agent either way.
 
 * **Typed resources** for network, wireless, firewall, DHCP/DNS, system and
   services, with validation and import, plus `openwrt_uci_section` for any
@@ -24,6 +26,10 @@ Manages OpenWrt routers through the ubus JSON-RPC API that uhttpd serves at
 * OpenWrt with LuCI; tested with 24.10 (it brings `uhttpd-mod-ubus`, `rpcd`,
   `rpcd-mod-file` and `luci-app-package-manager`).
 * An rpcd login for the provider; see the [router setup guide](guides/router-setup.md).
+  Over SSH instead: `rpcd` running and root's SSH key access (key, port and
+  host key from your `~/.ssh/config`; `ssh` runs in batch mode, so never a
+  password prompt). The provider creates its own rpcd session with
+  `session create` and opens one SSH connection per call.
 * Terraform or OpenTofu >= 1.11 for write-only attributes.
 
 ## Semantics

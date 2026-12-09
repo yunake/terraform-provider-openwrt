@@ -38,6 +38,7 @@ var _ provider.ProviderWithEphemeralResources = (*openwrtProvider)(nil)
 
 type providerModel struct {
 	Endpoint       types.String `tfsdk:"endpoint"`
+	SSHHost        types.String `tfsdk:"ssh_host"`
 	Username       types.String `tfsdk:"username"`
 	Password       types.String `tfsdk:"password"`
 	PasswordFile   types.String `tfsdk:"password_file"`
@@ -63,6 +64,16 @@ func (p *openwrtProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 			"endpoint": schema.StringAttribute{
 				Optional:    true,
 				Description: "Router URL, e.g. `https://192.168.1.1` (`/ubus` is appended when the path is empty). Env: `OPENWRT_ENDPOINT`.",
+			},
+			"ssh_host": schema.StringAttribute{
+				Optional: true,
+				Description: "Reach the router over SSH instead of HTTP: the destination passed to `ssh`, e.g. `root@192.168.1.1` or an alias from `~/.ssh/config`. " +
+					"Each call runs the `ubus` CLI on the router, in an rpcd session the provider creates itself, so no rpcd password, uhttpd or `uhttpd-mod-ubus` is needed; " +
+					"rpcd itself must run. Keys, ports and host key checking come from your ssh configuration (BatchMode: never a password prompt). " +
+					"The ssh user must be root. Conflicts with `endpoint`, `username` and the password settings. Env: `OPENWRT_SSH_HOST`.",
+				Validators: []validator.String{stringvalidator.ConflictsWith(
+					path.MatchRoot("endpoint"), path.MatchRoot("username"), path.MatchRoot("password"),
+					path.MatchRoot("password_file"), path.MatchRoot("insecure"), path.MatchRoot("ca_cert"))},
 			},
 			"username": schema.StringAttribute{
 				Optional:    true,
@@ -118,20 +129,65 @@ func (p *openwrtProvider) Configure(ctx context.Context, req provider.ConfigureR
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if m.Endpoint.IsUnknown() || m.Password.IsUnknown() {
+	if m.Endpoint.IsUnknown() || m.Password.IsUnknown() || m.SSHHost.IsUnknown() {
 		// Values from resources not created yet; resources will fail clearly.
 		return
 	}
 
+	seconds := func(v types.Int64, def int64) time.Duration {
+		if v.IsNull() || v.ValueInt64() <= 0 {
+			return time.Duration(def) * time.Second
+		}
+		return time.Duration(v.ValueInt64()) * time.Second
+	}
+
+	var client uci.Caller
+	if sshHost := envOr(m.SSHHost, "OPENWRT_SSH_HOST"); sshHost != "" {
+		c, err := ubus.NewSSH(ubus.SSHConfig{
+			Host:           sshHost,
+			RequestTimeout: seconds(m.RequestTimeout, 30),
+			Log: func(ctx context.Context, msg string, fields map[string]any) {
+				tflog.Debug(maskedContext(ctx, ""), msg, fields)
+			},
+		})
+		if err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("ssh_host"), "Cannot create ssh client", err.Error())
+			return
+		}
+		client = c
+	} else {
+		c, ok := p.httpClient(&m, seconds, resp)
+		if !ok {
+			return
+		}
+		client = c
+	}
+
+	mgr := uci.NewManager(client)
+	mgr.Rollback = m.Rollback.IsNull() || m.Rollback.ValueBool()
+	mgr.Timeout = seconds(m.ApplyTimeout, 30)
+	mgr.Holdoff = seconds(m.ApplyHoldoff, 4)
+	if !m.ApplyHoldoff.IsNull() && m.ApplyHoldoff.ValueInt64() == 0 {
+		mgr.Holdoff = 0
+	}
+
+	c := rpc.New(client, mgr)
+	resp.ResourceData = c
+	resp.DataSourceData = c
+	resp.EphemeralResourceData = c
+}
+
+// httpClient builds the JSON-RPC client from endpoint, username and password.
+func (p *openwrtProvider) httpClient(m *providerModel, seconds func(types.Int64, int64) time.Duration, resp *provider.ConfigureResponse) (*ubus.Client, bool) {
 	endpoint := envOr(m.Endpoint, "OPENWRT_ENDPOINT")
 	if endpoint == "" {
 		resp.Diagnostics.AddAttributeError(path.Root("endpoint"), "Missing endpoint", "Set `endpoint` or OPENWRT_ENDPOINT, e.g. https://192.168.1.1.")
-		return
+		return nil, false
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		resp.Diagnostics.AddAttributeError(path.Root("endpoint"), "Invalid endpoint", "Expected an http(s) URL such as https://192.168.1.1.")
-		return
+		return nil, false
 	}
 	if u.Path == "" || u.Path == "/" {
 		u.Path = "/ubus"
@@ -149,7 +205,7 @@ func (p *openwrtProvider) Configure(ctx context.Context, req provider.ConfigureR
 		raw, err := os.ReadFile(pf)
 		if err != nil {
 			resp.Diagnostics.AddAttributeError(path.Root("password_file"), "Cannot read password file", err.Error())
-			return
+			return nil, false
 		}
 		password = strings.TrimRight(string(raw), "\r\n")
 	}
@@ -157,13 +213,6 @@ func (p *openwrtProvider) Configure(ctx context.Context, req provider.ConfigureR
 	insecure := m.Insecure.ValueBool()
 	if m.Insecure.IsNull() {
 		insecure, _ = strconv.ParseBool(os.Getenv("OPENWRT_INSECURE"))
-	}
-
-	seconds := func(v types.Int64, def int64) time.Duration {
-		if v.IsNull() || v.ValueInt64() <= 0 {
-			return time.Duration(def) * time.Second
-		}
-		return time.Duration(v.ValueInt64()) * time.Second
 	}
 
 	client, err := ubus.New(ubus.Config{
@@ -179,21 +228,10 @@ func (p *openwrtProvider) Configure(ctx context.Context, req provider.ConfigureR
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot create ubus client", err.Error())
-		return
+		return nil, false
 	}
+	return client, true
 
-	mgr := uci.NewManager(client)
-	mgr.Rollback = m.Rollback.IsNull() || m.Rollback.ValueBool()
-	mgr.Timeout = seconds(m.ApplyTimeout, 30)
-	mgr.Holdoff = seconds(m.ApplyHoldoff, 4)
-	if !m.ApplyHoldoff.IsNull() && m.ApplyHoldoff.ValueInt64() == 0 {
-		mgr.Holdoff = 0
-	}
-
-	c := rpc.New(client, mgr)
-	resp.ResourceData = c
-	resp.DataSourceData = c
-	resp.EphemeralResourceData = c
 }
 
 // maskedContext applies the provider-wide log masking: secret field keys and

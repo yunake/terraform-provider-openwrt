@@ -7,7 +7,9 @@ description: |-
 # OpenWrt Provider
 
 Manages OpenWrt routers through the ubus JSON-RPC API that uhttpd serves at
-`/ubus` (the same API LuCI uses). No agent, no SSH.
+`/ubus` (the same API LuCI uses), or over SSH (`ssh_host`): the provider then
+runs the `ubus` CLI on the router with your SSH key, so the router needs
+neither a web server nor an rpcd password. No agent either way.
 
 * **Typed resources** for network, wireless, firewall, DHCP/DNS, system and
   services, with validation and import, plus `openwrt_uci_section` for any
@@ -24,6 +26,10 @@ Manages OpenWrt routers through the ubus JSON-RPC API that uhttpd serves at
 * OpenWrt with LuCI; tested with 24.10 (it brings `uhttpd-mod-ubus`, `rpcd`,
   `rpcd-mod-file` and `luci-app-package-manager`).
 * An rpcd login for the provider; see the [router setup guide](guides/router-setup.md).
+  Over SSH instead: `rpcd` running and root's SSH key access (key, port and
+  host key from your `~/.ssh/config`; `ssh` runs in batch mode, so never a
+  password prompt). The provider creates its own rpcd session with
+  `session create` and opens one SSH connection per call.
 * Terraform or OpenTofu >= 1.11 for write-only attributes.
 
 ## Semantics
@@ -71,4 +77,5 @@ provider "openwrt" {
 - `password_file` (String) Path to a file containing the password (trailing newline ignored), e.g. from sops or agenix. Env: `OPENWRT_PASSWORD_FILE`.
 - `request_timeout` (Number) Timeout of a single API request in seconds. Default 30.
 - `rollback` (Boolean) Apply changes with `uci apply` rollback protection. Default true. When false, changes are committed and `reload_config` is called directly.
+- `ssh_host` (String) Reach the router over SSH instead of HTTP: the destination passed to `ssh`, e.g. `root@192.168.1.1` or an alias from `~/.ssh/config`. Each call runs the `ubus` CLI on the router, in an rpcd session the provider creates itself, so no rpcd password, uhttpd or `uhttpd-mod-ubus` is needed; rpcd itself must run. Keys, ports and host key checking come from your ssh configuration (BatchMode: never a password prompt). The ssh user must be root. Conflicts with `endpoint`, `username` and the password settings. Env: `OPENWRT_SSH_HOST`.
 - `username` (String) rpcd login name. Defaults to `root`. Env: `OPENWRT_USERNAME`.

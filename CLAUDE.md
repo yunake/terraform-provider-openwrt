@@ -28,8 +28,9 @@ just check                    # lint + test + docs-check + examples + nix flake 
 
 ## Architecture
 
-Request path: resource → `rpc.Client` → `uci.Manager` / `uci.Client` → `ubus.Client` → HTTP JSON-RPC.
+Request path: resource → `rpc.Client` → `uci.Manager` / `uci.Client` → `ubus.Client` → HTTP JSON-RPC, or `ubus.SSHClient` → `ssh <host> ubus -S call …` (provider setting `ssh_host`).
 
+- `internal/ubus/ssh.go`: the SSH transport (this fork). Runs the system `ssh` in batch mode, one connection per call, JSON args on stdin; the ubus CLI's exit status is the ubus status (255 = ssh failed). Creates its own rpcd session (`session create` + grants) and adds `ubus_rpc_session` to every call's args, so uci staging and rollback work as over JSON-RPC; recreates the session once on PERMISSION_DENIED. `Reconnect` is a no-op.
 - `internal/ubus`: JSON-RPC client. Logs in lazily with `session.login`, re-logs in once on JSON-RPC error -32002 (expired session), maps ubus status codes to `*ubus.Error` (`IsNotFound`, `HasStatus`). Its log hook receives only object/method/status, never arguments.
 - `internal/uci`: typed wrapper over the rpcd `uci` object, plus `Manager.Transact`, the only way to mutate config. It holds a provider-wide mutex (rpcd allows one pending rollback, Terraform runs resources in parallel), reverts leftovers, stages changes in the rpcd session, skips apply when `changes` is empty, then `apply{rollback:true}` → holdoff → `confirm` over fresh connections. rpcd decides the outcome: confirm succeeds, or returns NO_DATA after it reverted (`ErrRolledBack`); the loop waits `Timeout + Grace` for that answer. `rollback = false` means commit + `reload_config`.
 - `internal/rpc`: `rpc.Client` is the `ProviderData` handed to every resource; it bundles ubus + uci manager and wraps `file`, `rc` and the LuCI package-manager helper.
